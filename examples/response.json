@@ -1,0 +1,7 @@
+{
+  "request_type": "technical_issue",
+  "summary": "После обновления пользователь не может войти в личный кабинет из-за ошибки 502.",
+  "priority": "medium",
+  "confidence": 0.94,
+  "needs_human_review": false
+}
