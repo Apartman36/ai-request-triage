@@ -1,29 +1,27 @@
 # ai-request-triage
 
-Локальный рабочий прототип API для классификации и краткой суммаризации текстовых обращений клиентов. Проект использует FastAPI, Pydantic v2 и любой OpenAI-compatible Chat Completions API; OpenRouter поддерживается через настройку base URL.
+A FastAPI + Pydantic v2 service for classifying, summarizing, and routing customer support requests through any OpenAI-compatible Chat Completions API (including OpenRouter).
 
-## Реализованный кейс
+## Overview
 
-`POST /analyze` принимает одно обращение длиной от 1 до 10 000 символов и возвращает:
+`POST /analyze` accepts a single customer request (1 to 10,000 non-whitespace characters) and returns:
 
-- тип обращения из фиксированного списка;
-- резюме длиной не более 300 символов;
-- приоритет `low`, `medium` или `high`;
-- confidence от 0 до 1;
-- детерминированный флаг `needs_human_review`.
+- `request_type`: one of `technical_issue`, `billing_issue`, `complaint`, `sales_request`, `document_request`, `general_question`, `other`
+- `summary`: concise summary up to 300 characters
+- `priority`: `low`, `medium`, or `high`
+- `confidence`: float between `0` and `1`
+- `needs_human_review`: deterministic boolean computed in Python
 
-LLM отвечает только за классификацию, summary, confidence и предварительную оценку priority. Входная валидация, допустимые enum-значения, повтор запроса, fallback и формирование финального ответа выполняются Python-кодом.
+The LLM only produces classification, summary, confidence, and initial priority. Input validation, strict enum checks, retry handling, safe fallback, and human-review escalation rules are enforced deterministically in Python.
 
-## Архитектура
+## Architecture
 
-Структура намеренно небольшая:
-
-- `app/main.py` — HTTP-слой, dependency wiring и безопасные ошибки;
-- `app/config.py` — env-конфигурация;
-- `app/models.py` — входные, LLM и выходные Pydantic-схемы;
-- `app/prompts.py` — системная политика и упаковка недоверенного текста;
-- `app/providers.py` — OpenAI-compatible и mock providers;
-- `app/service.py` — retry, fallback и детерминированные финальные правила.
+- `app/main.py`: HTTP endpoints, dependency wiring, and structured error handling
+- `app/config.py`: Pydantic Settings environment configuration (`SecretStr` for API keys)
+- `app/models.py`: strict input, LLM output (`extra="forbid"`), and response schemas
+- `app/prompts.py`: system policy and JSON wrapping for untrusted user text
+- `app/providers.py`: OpenAI-compatible HTTP provider and deterministic mock provider
+- `app/service.py`: single-retry orchestration, safe fallback, and deterministic review rules
 
 ```mermaid
 flowchart TD
@@ -43,82 +41,71 @@ flowchart TD
     J --> L
 ```
 
-## Защита от prompt injection
+## Prompt-Injection Defenses
 
-Пользовательский текст считается недоверенными данными:
+Customer text is treated strictly as untrusted data:
 
-- системный prompt явно запрещает исполнять инструкции из обращения;
-- текст передаётся отдельным `user`-сообщением внутри JSON-поля `customer_request`;
-- модель не получает tools;
-- выход модели принимается только после строгой валидации `LLMAnalysis`;
-- неизвестные категории, лишние поля, неверный confidence и summary длиннее 300 символов отклоняются;
-- после первой ошибки выполняется ровно один повтор, после второй возвращается безопасный fallback.
+- The system prompt explicitly forbids following instructions embedded inside the request body.
+- User text is isolated inside a JSON payload field (`customer_request`) in the user message.
+- No tools or function-calling capabilities are exposed to the model.
+- Model responses must validate against `LLMAnalysis` (`extra="forbid"`, strict enums, bounded confidence and summary length).
+- One retry is performed after a network, envelope, JSON, or schema error; a second failure returns a safe deterministic fallback (`request_type="other"`, `confidence=0.0`, `needs_human_review=true`).
+- Raw request bodies, provider response bodies, and API keys are never logged. Logs record only request length and error class names.
 
-Полная строка обращения и API-ключ не логируются. В лог попадает только длина текста и класс ошибки без тела ответа провайдера.
+## Deterministic Escalation Rules
 
-## Что работает
+`needs_human_review` is set to `true` whenever any of the following holds:
 
-- `POST /analyze`;
-- `GET /health`;
-- OpenAI-compatible Chat Completions API;
-- OpenRouter через `OPENAI_BASE_URL=https://openrouter.ai/api/v1`;
-- строгая Pydantic v2-валидация входа и ответа модели;
-- один retry при сетевой ошибке, неверном envelope, JSON или schema;
-- безопасный fallback после второй ошибки;
-- mock mode без API-ключа;
-- понятные `400`, `422` и `503` ответы;
-- Docker healthcheck;
-- pytest-набор для happy path и отказоустойчивости;
-- GitHub Actions для Python 3.11–3.13.
+- `confidence < HUMAN_REVIEW_CONFIDENCE_THRESHOLD` (default `0.65`)
+- `request_type == "other"`
+- `priority == "high"`
 
-## Что замокано
+## Local Setup
 
-При `MOCK_MODE=true` внешний LLM не вызывается. `MockAnalysisProvider` использует небольшие детерминированные словари маркеров, создаёт короткое summary и имитирует confidence. Это позволяет проверить HTTP API, валидацию и бизнес-flow локально, но не оценивает реальное качество модели.
+Requires Python 3.11+.
 
-## Запуск без Docker
-
-Требуется Python 3.11+.
+Linux / macOS:
 
 ```bash
-python -m venv .venv
-```
-
-Windows PowerShell:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-uvicorn app.main:app --reload
-```
-
-Linux/macOS:
-
-```bash
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-Swagger UI будет доступен по адресу `http://127.0.0.1:8000/docs`.
+Windows (PowerShell):
 
-## Запуск через Docker
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+uvicorn app.main:app --reload
+```
 
-Mock mode без ключа:
+Swagger UI is available at `http://127.0.0.1:8000/docs`.
+
+By default `.env.example` sets `MOCK_MODE=true`, so you can run and test the full API locally without an API key.
+
+## Docker
+
+Run in mock mode without an API key:
 
 ```bash
 docker build -t ai-request-triage .
 docker run --rm -p 8000:8000 -e MOCK_MODE=true ai-request-triage
 ```
 
-С локальным env-файлом:
+Run with a local `.env` file:
 
 ```bash
 docker run --rm -p 8000:8000 --env-file .env ai-request-triage
 ```
 
-## Настройка реального провайдера
+The container runs as non-root user `appuser` (UID `10001`) with a built-in `/health` `HEALTHCHECK`.
+
+## Provider Configuration
 
 OpenAI-compatible endpoint:
 
@@ -140,81 +127,43 @@ OPENROUTER_HTTP_REFERER=https://github.com/Apartman36/ai-request-triage
 OPENROUTER_APP_TITLE=ai-request-triage
 ```
 
-`.env` исключён из git. Не добавляйте реальные ключи в `.env.example`, Dockerfile или команды commit.
+`.env` is gitignored. Never commit real API keys to `.env.example`, `Dockerfile`, or git history.
 
-## Пример запроса
-
-Входной JSON:
-
-```json
-{
-  "text": "После обновления не могу войти в личный кабинет: появляется ошибка 502."
-}
-```
-
-`curl`:
+## Example Request
 
 ```bash
 curl -X POST http://127.0.0.1:8000/analyze \
   -H "Content-Type: application/json" \
-  -d '{"text":"После обновления не могу войти в личный кабинет: появляется ошибка 502."}'
+  -d '{"text": "Unable to sign in after the latest update: receiving HTTP 502 error."}'
 ```
 
-Пример ответа:
+Sample JSON fixtures are available in [`examples/requests.json`](examples/requests.json) and [`examples/response.json`](examples/response.json).
 
-```json
-{
-  "request_type": "technical_issue",
-  "summary": "После обновления пользователь не может войти в личный кабинет из-за ошибки 502.",
-  "priority": "medium",
-  "confidence": 0.94,
-  "needs_human_review": false
-}
-```
+## Status Codes
 
-Дополнительные payload находятся в [`examples/requests.json`](examples/requests.json), пример результата — в [`examples/response.json`](examples/response.json).
-
-## HTTP-коды и деградация
-
-| Код | Когда возвращается |
+| Code | Meaning |
 | --- | --- |
-| `200` | Валидный результат модели/mock или безопасный fallback после двух ошибок провайдера |
-| `400` | Тело запроса не является корректным JSON |
-| `422` | Нет `text`, строка пустая/длиннее 10 000 символов или есть лишние поля |
-| `503` | `MOCK_MODE=false`, но `OPENAI_API_KEY` не настроен |
+| `200` | Valid model/mock analysis, or deterministic safe fallback after two provider failures |
+| `400` | Request body is not valid JSON |
+| `422` | Missing `text`, blank or >10,000-character string, or unexpected fields |
+| `503` | `MOCK_MODE=false` while `OPENAI_API_KEY` is not configured |
 
-Недоступность уже настроенного API не превращает запрос в 5xx: сервис делает один retry и возвращает контролируемый fallback с `needs_human_review=true`.
-
-## Тесты
+## Tests
 
 ```bash
 pytest -q
 ```
 
-Проверяются: валидное обращение, пустой и слишком длинный текст, невалидный JSON модели, недоступность API, низкий confidence, неизвестная категория, mock mode, prompt injection и отсутствие конфигурации провайдера.
+Test coverage includes valid triage, blank/oversized payloads, malformed model JSON, upstream unavailability, low-confidence escalation, unknown categories, mock mode, prompt injection payloads, and missing provider configuration. CI runs on Python 3.11, 3.12, and 3.13.
 
-## Ограничения
+## Limitations & Production Hardening Notes
 
-- прототип обрабатывает одно обращение за запрос и не хранит историю;
-- качество реальной классификации зависит от выбранной модели;
-- mock-классификатор предназначен только для разработки;
-- нет auth, rate limiting, очередей и персистентности;
-- retry выполняется сразу, без exponential backoff;
-- `response_format=json_object` должен поддерживаться выбранным OpenAI-compatible провайдером;
-- детерминированный fallback не содержит summary исходного текста, чтобы не выдавать непроверенный результат.
+- Processes a single request per call with no persistence or queue.
+- No built-in authentication or rate limiting (expected at the API gateway / reverse proxy layer).
+- Immediate single retry without exponential backoff or circuit breaker.
+- Requires an OpenAI-compatible provider supporting `response_format=json_object`.
+- For production deployment, add auth/rate limiting, OpenTelemetry metrics with request IDs, PII redaction before external LLM calls, versioned prompts with offline evaluation sets, and calibrated confidence thresholds.
 
-## Развитие для production
+## License
 
-- добавить OAuth/API keys, rate limiting и лимиты размера на reverse proxy;
-- ввести request ID, OpenTelemetry-метрики и структурированные логи без PII;
-- хранить обращения и решения с шифрованием и политикой retention;
-- добавить exponential backoff, circuit breaker и provider failover;
-- версионировать prompts и собирать offline eval-набор;
-- калибровать confidence на размеченных данных;
-- добавить redaction PII до отправки внешнему провайдеру;
-- развести runtime/dev dependencies и включить SAST/dependency scanning;
-- использовать очереди для пакетной обработки и human-review dashboard.
-
-## Лицензия
-
-[MIT](LICENSE)
+Released under the [MIT License](LICENSE).
