@@ -1,5 +1,6 @@
 .env
-.env.local
+.env.*
+!.env.example
 .venv/
 venv/
 __pycache__/
@@ -11,6 +12,9 @@ htmlcov/
 .ruff_cache/
 .idea/
 .vscode/
+.DS_Store
+Thumbs.db
+*.log
 dist/
 build/
 *.egg-info/
